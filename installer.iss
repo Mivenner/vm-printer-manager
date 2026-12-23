@@ -1,6 +1,6 @@
 ; VM Printer Manager - Inno Setup 6
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.0.4"
 #endif
 #ifndef SourceDir
   #define SourceDir "dist"
@@ -25,6 +25,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
 MinVersion=10.0
 DisableProgramGroupPage=yes
+LicenseFile={#SourceDir}\LICENSE
 
 [Languages]
 Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl"
@@ -42,6 +43,10 @@ Source: "{#SourceDir}\logo.png"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\app.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\Avvia-CLI.cmd"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\Avvia-GUI.cmd"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\VMPrinter.GUI.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\RELEASE-NOTES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\app.ico"

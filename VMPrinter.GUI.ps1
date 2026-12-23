@@ -77,9 +77,9 @@ $Timer.Add_Tick({
         $Timer.Stop(); $ui.btnExport.IsEnabled = $true; $ui.btnImport.IsEnabled = ($ui.lstImport.Items.Count -gt 0); $ui.btnRepair.IsEnabled = $true
         if ($script:Sync.Error) { $ui.lblStatus.Text = 'Errore: ' + $script:Sync.Error; return }
         $r = $script:Sync.Result
-        if ($script:Sync.Mode -eq 'Export') { $script:LastFolder = [string]$r.Pacchetto; $ui.btnOpenFolder.IsEnabled = $true; $ui.lblStatus.Text = 'Esportate ' + $r.Stampanti + ' stampanti in ' + $r.Pacchetto }
+        if ($script:Sync.Mode -eq 'Export') { $script:LastFolder = [string]$r.Pacchetto; $ui.btnOpenFolder.IsEnabled = $true; $ui.lblStatus.Text = 'Esportate ' + $r.Stampanti + ' stampanti, errori ' + $r.Errori + ' in ' + $r.Pacchetto }
         elseif ($script:Sync.Mode -eq 'Import') { $ui.lblStatus.Text = 'Importate ' + $r.Importate + ', saltate ' + $r.Saltate + ', errori ' + $r.Errori; Load-Printers; Load-Package $ui.txtImportPkg.Text.Trim() }
-        else { $ui.lblStatus.Text = 'Spooler riavviato.'; Load-Printers }
+        else { $ui.lblStatus.Text = 'Spooler riavviato, file rimossi ' + $r.Rimossi + ', errori ' + $r.Errori + '.'; Load-Printers }
     }
 })
 function Start-Work([string]$Mode, [hashtable]$Opts) {

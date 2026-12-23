@@ -7,11 +7,11 @@
     fronte-retro, preferenze), stampante predefinita e, dove disponibile (Windows Pro), anche il file standard
     Microsoft .printerExport creato da PrintBrm. L'importazione ricrea driver, porte, stampanti, impostazioni,
     connessioni condivise e predefinita. Funziona anche su Windows Home (non dipende da PrintBrm).
-.NOTES     (c) vm technology - uso interno. Richiede privilegi di amministratore.
+.NOTES     (c) vm technology - licenza MIT (vedi file LICENSE). Richiede privilegi di amministratore.
 #>
 Set-StrictMode -Version 2.0
-$script:Version = '1.0.0'
-$script:LogCallback = $null; $script:ProgCallback = $null; $script:LogFile = $null
+$script:Version = '1.0.4'
+$script:LogCallback = $null; $script:ProgCallback = $null; $script:LogFile = $null; $script:ExportErrori = 0
 $script:Virtual = '^(Microsoft Print to PDF|Microsoft XPS Document Writer|Fax|OneNote.*|Send To OneNote.*|Invia a OneNote.*|Adobe PDF|Foxit.*PDF.*|PDF24|CutePDF.*|Bullzip.*|AnyDesk Printer|TeamViewer.*)$'
 
 function Initialize-PmCallbacks { param([scriptblock]$OnLog, [scriptblock]$OnProgress) $script:LogCallback = $OnLog; $script:ProgCallback = $OnProgress }
@@ -95,7 +95,7 @@ function Export-PmDriver {
                 }
             }
         }
-    } catch { Write-PmLog -Level WARN -Message ("Driver '{0}' non esportato: {1}" -f $DriverName, $_.Exception.Message) }
+    } catch { $script:ExportErrori++; Write-PmLog -Level WARN -Message ("Driver '{0}' non esportato: {1}" -f $DriverName, $_.Exception.Message) }
     $Cache[$DriverName] = $result
     return $result
 }
@@ -112,7 +112,7 @@ function Export-PmPackage {
     Write-PmLog -Level STEP -Message "=== ESPORTAZIONE stampanti di $env:COMPUTERNAME -> $pkg ==="
     $all = @(Get-PmPrinters)
     $sel = @($all | Where-Object { -not $PrinterNames -or $PrinterNames -contains $_.Nome })
-    $cache = @{}; $i = 0
+    $cache = @{}; $i = 0; $script:ExportErrori = 0
     foreach ($p in $sel) {
         $i++; Write-PmProgress -Percent (($i - 1) / [math]::Max(1, $sel.Count) * 90) -Status ("Esporto {0}/{1}: {2}" -f $i, $sel.Count, $p.Nome)
         if ($IncludeDrivers -and $p.Tipo -ne 'Condivisa') { $p.PacchettoDriver = Export-PmDriver -DriverName $p.Driver -DriversFolder $drvDir -Cache $cache }
@@ -120,8 +120,9 @@ function Export-PmPackage {
             $file = (Get-PmSafeName $p.Nome) + '.dat'
             try {
                 $proc = Start-Process rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry /Ss /q /n "{0}" /a "{1}"' -f $p.Nome, (Join-Path $setDir $file)) -Wait -PassThru -WindowStyle Hidden
-                if (Test-Path -LiteralPath (Join-Path $setDir $file)) { $p.FileImpostazioni = $file }
-            } catch {}
+                if ($proc.ExitCode -eq 0 -and (Test-Path -LiteralPath (Join-Path $setDir $file))) { $p.FileImpostazioni = $file }
+                else { $script:ExportErrori++; Write-PmLog -Level WARN -Message ("{0}: impostazioni non salvate (printui codice {1})." -f $p.Nome, $proc.ExitCode) }
+            } catch { $script:ExportErrori++; Write-PmLog -Level WARN -Message ("{0}: impostazioni non salvate ({1})." -f $p.Nome, $_.Exception.Message) }
         }
         Write-PmLog -Level OK -Message ("{0} [{1}] driver '{2}' porta {3}{4}{5}{6}" -f $p.Nome, $p.Tipo, $p.Driver, $p.Porta, $(if ($p.IndirizzoIP) { ' (' + $p.IndirizzoIP + ')' } else { '' }), $(if ($p.PacchettoDriver) { ' - driver esportato' } elseif ($p.Tipo -ne 'Condivisa') { ' - driver di Windows' } else { '' }), $(if ($p.FileImpostazioni) { ' - impostazioni salvate' } else { '' }))
     }
@@ -134,8 +135,8 @@ function Export-PmPackage {
                 $f = Join-Path $pkg 'PrintBrm.printerExport'
                 $proc = Start-Process $exe -ArgumentList ('-b -f "{0}" -o force' -f $f) -Wait -PassThru -WindowStyle Hidden
                 if ((Test-Path -LiteralPath $f) -and $proc.ExitCode -eq 0) { $brm = 'PrintBrm.printerExport'; Write-PmLog -Level OK -Message 'Creato anche PrintBrm.printerExport (importabile con lo strumento Microsoft "Migrazione stampanti").' }
-                else { Write-PmLog -Level WARN -Message "PrintBrm ha restituito codice $($proc.ExitCode): file standard non creato (il pacchetto resta completo)." }
-            } catch { Write-PmLog -Level WARN -Message "PrintBrm: $($_.Exception.Message)" }
+                else { $script:ExportErrori++; Write-PmLog -Level WARN -Message "PrintBrm ha restituito codice $($proc.ExitCode): file standard non creato (il pacchetto resta completo)." }
+            } catch { $script:ExportErrori++; Write-PmLog -Level WARN -Message "PrintBrm: $($_.Exception.Message)" }
         } else { Write-PmLog 'PrintBrm non presente (Windows Home): uso solo il formato del pacchetto.' }
     }
     $manifest = New-Object psobject
@@ -150,10 +151,11 @@ function Export-PmPackage {
     $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pkg 'printers.json') -Encoding UTF8
     $sel | Select-Object Nome, Tipo, Driver, Porta, IndirizzoIP, Condivisa, Posizione, Predefinita | Export-Csv -LiteralPath (Join-Path $pkg 'stampanti.csv') -NoTypeInformation -Delimiter ';' -Encoding UTF8
     Write-PmProgress -Percent 100 -Status 'Esportazione completata'
-    Write-PmLog -Level STEP -Message ("=== COMPLETATO: {0} stampanti, {1} pacchetti driver. Pacchetto: {2} ===" -f $sel.Count, @(Get-ChildItem -LiteralPath $drvDir -Directory).Count, $pkg)
+    Write-PmLog -Level STEP -Message ("=== COMPLETATO: {0} stampanti, {1} pacchetti driver, {2} errori. Pacchetto: {3} ===" -f $sel.Count, @(Get-ChildItem -LiteralPath $drvDir -Directory).Count, $script:ExportErrori, $pkg)
     $out = New-Object psobject
     $out | Add-Member NoteProperty Pacchetto $pkg
     $out | Add-Member NoteProperty Stampanti $sel.Count
+    $out | Add-Member NoteProperty Errori $script:ExportErrori
     $out | Add-Member NoteProperty Log $script:LogFile
     return $out
 }
@@ -164,7 +166,121 @@ function Read-PmPackage {
     if (-not (Test-Path -LiteralPath $f)) { throw "printers.json non trovato in ${PackagePath}: non e' un pacchetto VM Printer Manager." }
     $m = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
     if ([string]$m.Magic -ne 'VMPRN') { throw 'Formato pacchetto non riconosciuto.' }
+    $problemi = @(Test-PmPackage -PackagePath $PackagePath -Manifest $m)
+    if ($problemi.Count -gt 0) { throw ("Pacchetto non valido, nessuna installazione eseguita:`n - " + ($problemi -join "`n - ")) }
     return $m
+}
+
+function Test-PmPercorsoNelPacchetto {
+    # Vero se $Relativo e' un percorso relativo semplice che resta dentro $PackagePath.
+    param([Parameter(Mandatory)][string]$PackagePath, [Parameter(Mandatory)][AllowEmptyString()][string]$Relativo)
+    if ([string]::IsNullOrWhiteSpace($Relativo)) { return $false }
+    if ([System.IO.Path]::IsPathRooted($Relativo)) { return $false }
+    $base = [System.IO.Path]::GetFullPath($PackagePath)
+    $full = [System.IO.Path]::GetFullPath((Join-Path $base $Relativo))
+    return $full.StartsWith($base + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-PmPackage {
+    # Valida manifest e contenuto PRIMA di installare qualsiasi cosa: campi
+    # obbligatori e coerenti col tipo, percorsi dentro il pacchetto, driver
+    # .inf presente in Drivers\, impostazioni .dat presenti in Settings\.
+    param([Parameter(Mandatory)][string]$PackagePath, [Parameter(Mandatory)]$Manifest)
+    $problemi = @()
+    if (-not $Manifest.PSObject.Properties['Stampanti'] -or $null -eq $Manifest.Stampanti) {
+        return @('manifest senza elenco Stampanti.')
+    }
+    $stampanti = @($Manifest.Stampanti)
+    $nomi = @{}
+    foreach ($p in $stampanti) {
+        $nome = ([string](Get-PmValue $p 'Nome' '')).Trim()
+        $etichetta = if ($nome) { $nome } else { '(senza nome)' }
+        if (-not $nome) { $problemi += 'stampante senza Nome.' }
+        elseif ($nome.Length -gt 220 -or $nome -match '[\x00-\x1F\x7F]') { $problemi += "${etichetta}: Nome non valido." }
+        elseif ($nomi.ContainsKey($nome.ToLowerInvariant())) { $problemi += "${nome}: nome duplicato nel pacchetto." }
+        else { $nomi[$nome.ToLowerInvariant()] = $true }
+
+        $tipo = [string](Get-PmValue $p 'Tipo' '')
+        if ($tipo -notin 'IP', 'WSD', 'USB', 'Condivisa', 'Locale') {
+            $problemi += "${etichetta}: Tipo '$tipo' non riconosciuto o non importabile."
+        }
+        $driver = ([string](Get-PmValue $p 'Driver' '')).Trim()
+        $porta = ([string](Get-PmValue $p 'Porta' '')).Trim()
+        if ($tipo -ne 'Condivisa') {
+            if (-not $driver) { $problemi += "${etichetta}: Driver mancante." }
+            if (-not $porta) { $problemi += "${etichetta}: Porta mancante." }
+            elseif ($porta -match '[\x00-\x1F\x7F"]') { $problemi += "${etichetta}: Porta non valida." }
+        }
+        if ($tipo -eq 'Condivisa' -and $nome -notmatch '^\\\\[^\\/:*?"<>|]+\\[^\\/:*?"<>|]+$') {
+            $problemi += "${etichetta}: una stampante condivisa deve avere nome UNC \\server\stampante."
+        }
+        if ($tipo -eq 'IP') {
+            $ip = ([string](Get-PmValue $p 'IndirizzoIP' '')).Trim()
+            $addr = $null
+            $hostOk = $ip -match '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$' -and $ip -notmatch '\.\.'
+            if (-not $ip -or (-not [System.Net.IPAddress]::TryParse($ip, [ref]$addr) -and ($ip -match '^[0-9.]+$' -or -not $hostOk))) {
+                $problemi += "${etichetta}: IndirizzoIP '$ip' non valido."
+            }
+            $numRaw = Get-PmValue $p 'NumeroPorta' 0
+            $num = 0
+            if (-not [int]::TryParse([string]$numRaw, [ref]$num) -or $num -lt 0 -or $num -gt 65535) {
+                $problemi += "${etichetta}: NumeroPorta '$numRaw' fuori intervallo 0-65535."
+            }
+            $proto = [string](Get-PmValue $p 'Protocollo' '')
+            if ($proto -and $proto -notin 'RAW', 'LPR', '1', '2') { $problemi += "${etichetta}: Protocollo '$proto' non riconosciuto." }
+            $coda = [string](Get-PmValue $p 'CodaLpr' '')
+            if (($proto -in 'LPR', '2') -and -not $coda.Trim()) { $problemi += "${etichetta}: CodaLpr mancante per protocollo LPR." }
+            if ($coda -match '[\x00-\x1F\x7F"]') { $problemi += "${etichetta}: CodaLpr non valida." }
+        }
+        foreach ($campoBool in 'Snmp', 'Condivisa', 'Predefinita') {
+            $v = Get-PmValue $p $campoBool $null
+            if ($null -ne $v -and $v -isnot [bool] -and [string]$v -notin '0', '1', 'True', 'False') {
+                $problemi += "${etichetta}: campo $campoBool non booleano."
+            }
+        }
+        $condivisa = [bool](Get-PmValue $p 'Condivisa' $false)
+        $nomeCondivisione = ([string](Get-PmValue $p 'NomeCondivisione' '')).Trim()
+        if ($condivisa -and $tipo -ne 'Condivisa' -and (-not $nomeCondivisione -or $nomeCondivisione -match '[\\/:*?"<>|]')) {
+            $problemi += "${etichetta}: NomeCondivisione mancante o non valido per una stampante condivisa in rete."
+        }
+        foreach ($campoTesto in 'Posizione', 'Commento') {
+            $v = [string](Get-PmValue $p $campoTesto '')
+            if ($v.Length -gt 1024 -or $v -match '[\x00-\x1F\x7F]') { $problemi += "${etichetta}: campo $campoTesto non valido." }
+        }
+        $pk = [string](Get-PmValue $p 'PacchettoDriver' '')
+        if ($pk) {
+            if ($pk -match '[\\/:*?"<>|]' -or $pk -in '.', '..') { $problemi += "${etichetta}: PacchettoDriver '$pk' non e' un nome di cartella semplice." }
+            elseif (-not (Test-PmPercorsoNelPacchetto -PackagePath $PackagePath -Relativo (Join-Path 'Drivers' $pk))) { $problemi += "${etichetta}: la cartella driver '$pk' esce dal pacchetto." }
+            else {
+                $dir = Join-Path (Join-Path $PackagePath 'Drivers') $pk
+                if (-not (Test-Path -LiteralPath $dir -PathType Container)) { $problemi += "${etichetta}: cartella driver '$pk' assente nel pacchetto." }
+                elseif (-not (Get-ChildItem -LiteralPath $dir -Filter *.inf -File -ErrorAction SilentlyContinue)) { $problemi += "${etichetta}: nessun file .inf nella cartella driver '$pk'." }
+            }
+        }
+        $sf = [string](Get-PmValue $p 'FileImpostazioni' '')
+        if ($sf) {
+            if ($sf -match '[\\/:*?"<>|]' -or $sf -in '.', '..') { $problemi += "${etichetta}: FileImpostazioni '$sf' non e' un nome di file semplice." }
+            elseif ([System.IO.Path]::GetExtension($sf) -ine '.dat') { $problemi += "${etichetta}: FileImpostazioni '$sf' non ha estensione .dat." }
+            elseif (-not (Test-PmPercorsoNelPacchetto -PackagePath $PackagePath -Relativo (Join-Path 'Settings' $sf))) { $problemi += "${etichetta}: il file impostazioni '$sf' esce dal pacchetto." }
+            elseif (-not (Test-Path -LiteralPath (Join-Path (Join-Path $PackagePath 'Settings') $sf) -PathType Leaf)) { $problemi += "${etichetta}: file impostazioni '$sf' assente nel pacchetto." }
+        }
+    }
+    $def = ([string](Get-PmValue $Manifest 'Predefinita' '')).Trim()
+    if ($def -and -not $nomi.ContainsKey($def.ToLowerInvariant())) {
+        $problemi += "Predefinita '$def' non presente nell'elenco stampanti."
+    }
+    return $problemi
+}
+
+function Get-PmPortaDaUsare {
+    # Decide quale porta usare per una stampante IP: riusa la porta esistente solo
+    # se punta allo stesso IP; altrimenti ne propone una nuova con suffisso -VM.
+    param([Parameter(Mandatory)][string]$PortaDesiderata, [Parameter(Mandatory)][string]$IpDesiderato, [hashtable]$PorteEsistenti = @{})
+    if (-not $PorteEsistenti.ContainsKey($PortaDesiderata)) { return @{ Nome = $PortaDesiderata; Crea = $true; Avviso = '' } }
+    if ([string]$PorteEsistenti[$PortaDesiderata] -eq $IpDesiderato) { return @{ Nome = $PortaDesiderata; Crea = $false; Avviso = '' } }
+    $nuova = $PortaDesiderata + '-VM'
+    if ($PorteEsistenti.ContainsKey($nuova) -and [string]$PorteEsistenti[$nuova] -eq $IpDesiderato) { return @{ Nome = $nuova; Crea = $false; Avviso = "porta $PortaDesiderata gia' presente ma punta a $($PorteEsistenti[$PortaDesiderata]): riusata $nuova" } }
+    return @{ Nome = $nuova; Crea = $true; Avviso = "porta $PortaDesiderata gia' presente ma punta a $($PorteEsistenti[$PortaDesiderata]) invece di ${IpDesiderato}: creata $nuova" }
 }
 
 function Import-PmPackage {
@@ -187,9 +303,17 @@ function Import-PmPackage {
         try {
             if ([string]$p.Tipo -eq 'Condivisa') {
                 $flag = '/in'; if ($SharedForAllUsers) { $flag = '/ga' }
-                Start-Process rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry {0} /q /n "{1}"' -f $flag, $name) -Wait -WindowStyle Hidden
-                Write-PmLog -Level OK -Message ("{0}: connessione condivisa aggiunta ({1})." -f $name, $(if ($SharedForAllUsers) { 'tutti gli utenti, attiva al prossimo accesso' } else { 'utente corrente' }))
-                $ok++; continue
+                $proc = Start-Process rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry {0} /q /n "{1}"' -f $flag, $name) -Wait -WindowStyle Hidden -PassThru
+                $verificata = [bool](Get-Printer -Name $name -ErrorAction SilentlyContinue)
+                if ($SharedForAllUsers -and $proc.ExitCode -eq 0) {
+                    # Le connessioni /ga si materializzano al prossimo accesso: l'esito verificabile ora e' il codice di uscita
+                    Write-PmLog -Level OK -Message ("{0}: connessione condivisa registrata per tutti gli utenti (printui codice 0; attiva al prossimo accesso)." -f $name); $ok++
+                } elseif ($verificata) {
+                    Write-PmLog -Level OK -Message ("{0}: connessione condivisa aggiunta e verificata." -f $name); $ok++
+                } else {
+                    throw ("connessione condivisa non riuscita (printui codice {0}, stampante non presente dopo l'operazione)" -f $proc.ExitCode)
+                }
+                continue
             }
             $exists = Get-Printer -Name $name -ErrorAction SilentlyContinue
             if ($exists -and -not $Overwrite) { Write-PmLog "${name}: gia' presente, lasciata invariata."; $skip++; continue }
@@ -205,8 +329,13 @@ function Import-PmPackage {
             # 2. porta
             $portName = [string]$p.Porta; $tipo = [string]$p.Tipo
             if ($tipo -eq 'IP') {
-                if (-not (Get-PrinterPort -Name $portName -ErrorAction SilentlyContinue)) {
-                    $ip = [string]$p.IndirizzoIP; $num = [int](Get-PmValue $p 'NumeroPorta' 9100); if ($num -le 0) { $num = 9100 }
+                $ip = [string]$p.IndirizzoIP; $num = [int](Get-PmValue $p 'NumeroPorta' 9100); if ($num -le 0) { $num = 9100 }
+                $esistenti = @{}
+                foreach ($pp in @(Get-PrinterPort -ErrorAction SilentlyContinue)) { $esistenti[[string]$pp.Name] = [string]$pp.PrinterHostAddress }
+                $scelta = Get-PmPortaDaUsare -PortaDesiderata $portName -IpDesiderato $ip -PorteEsistenti $esistenti
+                if ($scelta.Avviso) { Write-PmLog -Level WARN -Message ("{0}: {1}." -f $name, $scelta.Avviso) }
+                $portName = [string]$scelta.Nome
+                if ($scelta.Crea) {
                     if ([string](Get-PmValue $p 'Protocollo' '') -match 'LPR|2' -and [string](Get-PmValue $p 'CodaLpr' '')) { Add-PrinterPort -Name $portName -LprHostAddress $ip -LprQueueName ([string]$p.CodaLpr) -ErrorAction Stop }
                     else { Add-PrinterPort -Name $portName -PrinterHostAddress $ip -PortNumber $num -ErrorAction Stop }
                 }
@@ -215,17 +344,40 @@ function Import-PmPackage {
             } elseif (-not (Get-PrinterPort -Name $portName -ErrorAction SilentlyContinue)) {
                 throw "porta '$portName' non presente su questo PC e non ricreabile automaticamente."
             }
-            # 3. stampante
-            if ($exists) { Remove-Printer -Name $name -ErrorAction Stop }
-            Add-Printer -Name $name -DriverName $drv -PortName $portName -ErrorAction Stop
+            # 3. stampante: con Overwrite si crea prima una temporanea e si sostituisce solo a successo,
+            # cosi' se la ricreazione fallisce la stampante originale resta intatta.
+            $nomeFinale = $name
+            if ($exists) {
+                $nomeFinale = $name + ' (VM temp)'
+                if (Get-Printer -Name $nomeFinale -ErrorAction SilentlyContinue) { Remove-Printer -Name $nomeFinale -ErrorAction Stop }
+            }
+            try {
+                Add-Printer -Name $nomeFinale -DriverName $drv -PortName $portName -ErrorAction Stop
+                if (-not (Get-Printer -Name $nomeFinale -ErrorAction SilentlyContinue)) { throw 'stampante creata ma non trovata alla verifica' }
+            } catch {
+                if ($exists) { Remove-Printer -Name $nomeFinale -ErrorAction SilentlyContinue }
+                throw
+            }
+            if ($exists) {
+                Remove-Printer -Name $name -ErrorAction Stop
+                Rename-Printer -Name $nomeFinale -NewName $name -ErrorAction Stop
+            }
             $loc = [string](Get-PmValue $p 'Posizione' ''); $com = [string](Get-PmValue $p 'Commento' '')
-            if ($loc -or $com) { Set-Printer -Name $name -Location $loc -Comment $com -ErrorAction SilentlyContinue }
-            if ([bool](Get-PmValue $p 'Condivisa' $false) -and [string](Get-PmValue $p 'NomeCondivisione' '')) { Set-Printer -Name $name -Shared $true -ShareName ([string]$p.NomeCondivisione) -ErrorAction SilentlyContinue }
-            # 4. impostazioni
+            if ($loc -or $com) {
+                try { Set-Printer -Name $name -Location $loc -Comment $com -ErrorAction Stop }
+                catch { $fail++; Write-PmLog -Level WARN -Message ("{0}: posizione/commento non impostati ({1})." -f $name, $_.Exception.Message) }
+            }
+            if ([bool](Get-PmValue $p 'Condivisa' $false) -and [string](Get-PmValue $p 'NomeCondivisione' '')) {
+                try { Set-Printer -Name $name -Shared $true -ShareName ([string]$p.NomeCondivisione) -ErrorAction Stop }
+                catch { $fail++; Write-PmLog -Level WARN -Message ("{0}: condivisione non impostata ({1})." -f $name, $_.Exception.Message) }
+            }
+            # 4. impostazioni: esito verificato dal codice di uscita di printui
             $sf = [string](Get-PmValue $p 'FileImpostazioni' '')
             if ($RestoreSettings -and $sf) {
                 $full = Join-Path (Join-Path $PackagePath 'Settings') $sf
-                if (Test-Path -LiteralPath $full) { Start-Process rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry /Sr /q /n "{0}" /a "{1}" d u g 8' -f $name, $full) -Wait -WindowStyle Hidden }
+                $proc = Start-Process rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry /Sr /q /n "{0}" /a "{1}" d u g 8' -f $name, $full) -Wait -WindowStyle Hidden -PassThru
+                if ($proc.ExitCode -eq 0) { Write-PmLog ("{0}: impostazioni ripristinate (printui codice 0)." -f $name) }
+                else { $fail++; Write-PmLog -Level WARN -Message ("{0}: impostazioni NON ripristinate (printui codice {1}); la stampante e' stata creata con le impostazioni predefinite." -f $name, $proc.ExitCode) }
             }
             Write-PmLog -Level OK -Message ("{0}: creata (driver '{1}', porta {2})." -f $name, $drv, $portName)
             $ok++
@@ -233,7 +385,11 @@ function Import-PmPackage {
     }
     $def = [string](Get-PmValue $m 'Predefinita' '')
     if ($RestoreDefault -and $def -and (-not $PrinterNames -or $PrinterNames -contains $def)) {
-        try { Start-Process rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry /y /q /n "{0}"' -f $def) -Wait -WindowStyle Hidden; Write-PmLog -Level OK -Message "Stampante predefinita: $def" } catch {}
+        try {
+            $proc = Start-Process rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry /y /q /n "{0}"' -f $def) -Wait -WindowStyle Hidden -PassThru
+            if ((Get-PmDefaultPrinter) -eq $def) { Write-PmLog -Level OK -Message "Stampante predefinita impostata e verificata: $def" }
+            else { $fail++; Write-PmLog -Level WARN -Message ("Stampante predefinita NON impostata (printui codice {0}; predefinita attuale: {1})." -f $proc.ExitCode, (Get-PmDefaultPrinter)) }
+        } catch { $fail++; Write-PmLog -Level WARN -Message ("Stampante predefinita non impostata: {0}" -f $_.Exception.Message) }
     }
     Write-PmProgress -Percent 100 -Status 'Importazione completata'
     Write-PmLog -Level STEP -Message ("=== COMPLETATO: {0} importate, {1} saltate, {2} errori ===" -f $ok, $skip, $fail)
@@ -246,14 +402,22 @@ function Import-PmPackage {
 }
 
 function Repair-PmSpooler {
-    <# Ferma lo spooler, svuota la coda (file .SHD/.SPL) e lo riavvia. #>
+    <# Ferma lo spooler, svuota la coda (file .SHD/.SPL) e lo riavvia.
+       Ritorna oggetto con Rimossi/Errori; lancia se lo spooler non riparte. #>
     if (-not (Test-PmAdmin)) { throw 'Servono privilegi di amministratore.' }
     Stop-Service Spooler -Force -ErrorAction SilentlyContinue
-    $n = 0
-    foreach ($f in Get-ChildItem -LiteralPath (Join-Path $env:SystemRoot 'System32\spool\PRINTERS') -File -ErrorAction SilentlyContinue) { try { Remove-Item -LiteralPath $f.FullName -Force; $n++ } catch {} }
-    Start-Service Spooler
-    Write-PmLog -Level OK -Message "Spooler riavviato, $n file di coda rimossi."
-    return $n
+    $n = 0; $errori = 0
+    foreach ($f in Get-ChildItem -LiteralPath (Join-Path $env:SystemRoot 'System32\spool\PRINTERS') -File -ErrorAction SilentlyContinue) {
+        try { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop; $n++ }
+        catch { $errori++; Write-PmLog -Level WARN -Message ("File di coda non rimosso {0}: {1}" -f $f.Name, $_.Exception.Message) }
+    }
+    Start-Service Spooler -ErrorAction Stop
+    if ((Get-Service Spooler).Status -ne 'Running') { throw 'Spooler non ripartito dopo la riparazione.' }
+    Write-PmLog -Level OK -Message "Spooler riavviato, $n file di coda rimossi, $errori errori."
+    $out = New-Object psobject
+    $out | Add-Member NoteProperty Rimossi $n
+    $out | Add-Member NoteProperty Errori $errori
+    return $out
 }
 
 function Remove-PmPrinter {

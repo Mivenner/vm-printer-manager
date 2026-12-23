@@ -7,6 +7,7 @@ Initialize-PmCallbacks -OnLog { param($l, $m) Write-Host "  [$l] $m" }
 "PowerShell " + $PSVersionTable.PSVersion.ToString()
 Start-Service Spooler -ErrorAction SilentlyContinue
 $name = 'VMTEST Stampante IP'; $drv = 'Generic / Text Only'; $port = 'IP_10.99.99.99'
+try {
 Add-PrinterDriver -Name $drv
 Add-PrinterPort -Name $port -PrinterHostAddress '10.99.99.99' -PortNumber 9100
 Add-Printer -Name $name -DriverName $drv -PortName $port
@@ -14,7 +15,7 @@ Set-Printer -Name $name -Location 'Ufficio test' -Comment 'creata dal test'
 $out = Join-Path $env:TEMP ('prn_' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $out | Out-Null
 $e = Export-PmPackage -Destination $out -PrinterNames @($name)
-if ($e.Stampanti -ne 1) { throw "attese 1 stampante esportata, trovate $($e.Stampanti)" }
+if ($e.Stampanti -ne 1 -or $e.Errori -ne 0) { throw "esportazione: $($e.Stampanti) stampanti, $($e.Errori) errori" }
 Get-ChildItem $e.Pacchetto -Recurse | ForEach-Object { "  file: " + $_.FullName.Substring($e.Pacchetto.Length) }
 $m = Read-PmPackage -PackagePath $e.Pacchetto
 if ([string]$m.Stampanti[0].IndirizzoIP -ne '10.99.99.99') { throw 'IP non esportato correttamente' }
@@ -26,6 +27,13 @@ $p = Get-Printer -Name $name
 if ($p.PortName -ne $port -or $p.DriverName -ne $drv -or $p.Location -ne 'Ufficio test') { throw 'stampante ricreata con dati diversi' }
 if ((Get-PrinterPort -Name $port).PrinterHostAddress -ne '10.99.99.99') { throw 'porta ricreata con IP diverso' }
 $i2 = Import-PmPackage -PackagePath $e.Pacchetto
-if ($i2.Saltate -ne 1) { throw 'la seconda importazione doveva saltare la stampante gia'' presente' }
+if ($i2.Saltate -ne 1 -or $i2.Errori -ne 0) { throw "seconda importazione: $($i2.Saltate) saltate, $($i2.Errori) errori" }
 Remove-Printer -Name $name; Remove-PrinterPort -Name $port
 'ROUND TRIP OK'
+}
+finally {
+    # Pulizia garantita anche se un controllo fallisce a meta'
+    Remove-Printer -Name $name -ErrorAction SilentlyContinue
+    Remove-PrinterPort -Name $port -ErrorAction SilentlyContinue
+    if ($out -and (Test-Path -LiteralPath $out)) { Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue }
+}
