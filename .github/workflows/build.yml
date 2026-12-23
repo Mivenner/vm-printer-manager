@@ -17,6 +17,9 @@ jobs:
       - name: Verifica sintassi
         shell: pwsh
         run: .\Tests\Test-Syntax.ps1
+      - name: Test validazione pacchetti e porte
+        shell: pwsh
+        run: .\Tests\Test-Validazione.ps1
       - name: Test reale esporta/importa (Windows PowerShell 5.1)
         shell: powershell
         run: |
@@ -29,11 +32,19 @@ jobs:
         shell: powershell
         run: |
           Set-ExecutionPolicy -Scope Process Bypass -Force
-          $v = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF.Substring(11) } else { '1.0.' + $env:GITHUB_RUN_NUMBER }
+          $m = Select-String -LiteralPath VMPrinter.Engine.psm1 -Pattern "Version\s*=\s*'([0-9.]+)'" | Select-Object -First 1
+          $v = $m.Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF.Substring(11) -ne $v) { throw "Tag $($env:GITHUB_REF) diverso dalla versione del motore $v" }
           .\Build.ps1 -Version $v
           Copy-Item "dist\VMPrinterManager_Portable_$v.zip" dist\VMPrinterManager_Portable.zip -Force
           Get-ChildItem dist\VMPrinterManager_Setup_*.exe | Select-Object -First 1 | Copy-Item -Destination dist\VMPrinterManager_Setup.exe -Force
           .\Make-Portable.ps1 -Version $v
+          foreach ($f in 'VMPrinterManager_Portable.zip', 'VMPrinterManager_Setup.exe', 'VMPrinterManager_Portable.cmd') {
+            $path = Join-Path dist $f
+            $h = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            [IO.File]::WriteAllText($path + '.sha256', ($h + '  ' + $f + "`n"), [Text.Encoding]::ASCII)
+          }
+          Get-ChildItem dist\*.sha256 | ForEach-Object { Get-Content $_.FullName }
           "VERSIONE=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Carica artefatti
         uses: actions/upload-artifact@v4
@@ -42,7 +53,9 @@ jobs:
           path: |
             dist/VMPrinterManager.exe
             dist/VMPrinterManager_Portable_*.zip
+            dist/VMPrinterManager_Portable.cmd
             dist/VMPrinterManager_Setup_*.exe
+            dist/*.sha256
       - name: Tag "latest"
         if: github.ref == 'refs/heads/main'
         shell: pwsh
@@ -55,17 +68,24 @@ jobs:
         with:
           tag_name: latest
           name: "Ultima build (${{ env.VERSIONE }})"
-          body: "Build automatica dall'ultimo commit su main. Link fissi: VMPrinterManager_Portable.zip e VMPrinterManager_Setup.exe"
+          body: "Build automatica dall'ultimo commit su main. Link fissi: VMPrinterManager_Portable.cmd, VMPrinterManager_Portable.zip e VMPrinterManager_Setup.exe, ciascuno con file .sha256 di verifica."
           prerelease: false
           make_latest: true
           files: |
             dist/VMPrinterManager_Portable.zip
+            dist/VMPrinterManager_Portable.zip.sha256
             dist/VMPrinterManager_Portable.cmd
+            dist/VMPrinterManager_Portable.cmd.sha256
             dist/VMPrinterManager_Setup.exe
+            dist/VMPrinterManager_Setup.exe.sha256
       - name: Release per tag v*
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/VMPrinterManager_Portable_*.zip
+            dist/VMPrinterManager_Portable_*.zip.sha256
+            dist/VMPrinterManager_Portable.cmd
+            dist/VMPrinterManager_Portable.cmd.sha256
             dist/VMPrinterManager_Setup_*.exe
+            dist/VMPrinterManager_Setup_*.exe.sha256

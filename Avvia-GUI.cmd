@@ -1,2 +1,3 @@
 @echo off
 powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File "%~dp0VMPrinter.GUI.ps1"
+exit /b %ERRORLEVEL%
