@@ -8,41 +8,99 @@ Initialize-PmCallbacks -OnLog { param($l, $m) Write-Host "  [$l] $m" }
 Start-Service Spooler -ErrorAction SilentlyContinue
 $name = 'VMTEST Stampante IP'; $drv = 'Generic / Text Only'; $port = 'IP_10.99.99.99'
 $out = $null
+function Format-PmTestNameEncoded {
+    # Log diagnostico senza ambiguita': nome visibile, lunghezza, codepoint
+    # Unicode e Base64 UTF-8. Se Windows restituisse spazi/controlli finali o
+    # caratteri inattesi, in CI si vedrebbero invece di indovinarli dal testo.
+    param([AllowNull()][string]$Value)
+    if ($null -eq $Value) { return '<null>' }
+    $codepoint = @($Value.ToCharArray() | ForEach-Object { 'U+{0:X4}' -f [int]$_ }) -join ' '
+    $base64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Value))
+    return ("'{0}' len={1} codepoint=[{2}] utf8-base64={3}" -f $Value, $Value.Length, $codepoint, $base64)
+}
+function Get-PmTestProperty {
+    param($Obj, [string]$Name)
+    if ($null -ne $Obj -and $Obj.PSObject.Properties[$Name]) { return [string]$Obj.$Name }
+    return ''
+}
 function Remove-PmTestPrinterAndPort {
     # Rimozione idempotente di stampante e porta di prova.
-    # Remove-Printer puo' ritornare mentre lo spooler sta ancora rilasciando
-    # la stampante: rimuovere subito la porta in quel momento (o quando la
-    # porta e' gia' sparita) fa fallire Remove-PrinterPort con HRESULT
-    # "server/printer name invalid". Qui si attende la sparizione reale,
-    # si re-enumera la porta usando il nome effettivo restituito da Windows
-    # e alla fine si verifica lo stato: se qualcosa resta, e' un errore.
+    #
+    # Diagnosi CI: il nome creato/importato e' IP_10.99.99.99, senza virgola
+    # o backslash; il messaggio "server/printer name invalid" e' quindi
+    # l'errore generico del provider/spooler, non la prova di un nome sporco.
+    # Remove-PrinterPort -Name ricostruisce una query CDXML (Name e' anche
+    # wildcard) e senza ComputerName puo' perdere la chiave completa
+    # dell'istanza MSFT_PrinterPort. Qui si rimuove l'oggetto CIM appena
+    # enumerato con -InputObject, che porta con se' Name+ComputerName.
+    # Se anche l'oggetto fallisce e nessuna stampante risulta legata alla
+    # porta, lo spooler sta trattenendo un riferimento fantasma della
+    # stampante appena rimossa: un riavvio dello spooler (solo nel test CI)
+    # lo rilascia, poi si re-enumera e si riprova. Alla fine lo stato viene
+    # verificato: residui = errore, mai successo dichiarato a vuoto.
     # Con -BestEffort (solo nel finally) l'errore viene dichiarato ma non
     # rilanciato, per non mascherare il fallimento originale del test.
     param([string]$PrinterName, [string]$PortName, [switch]$BestEffort)
     try {
+        $spoolerRiavviato = $false
         for ($tentativo = 1; $tentativo -le 20; $tentativo++) {
-            $stampante = Get-Printer -Name $PrinterName -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $stampante) { break }
-            try { Remove-Printer -Name $stampante.Name -ErrorAction Stop } catch {
-                if ($tentativo -eq 20) { throw }
-                Write-Host "  rimozione stampante non ancora riuscita ($($_.Exception.Message)), riprovo"
+            $stampante = Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $PrinterName } | Select-Object -First 1
+            if ($stampante) {
+                Write-Host ("  cleanup stampante tentativo {0}: Name={1} PortName={2} ComputerName={3}" -f $tentativo, (Format-PmTestNameEncoded ([string]$stampante.Name)), (Format-PmTestNameEncoded (Get-PmTestProperty $stampante 'PortName')), (Format-PmTestNameEncoded (Get-PmTestProperty $stampante 'ComputerName')))
+                try { Remove-Printer -InputObject $stampante -Confirm:$false -ErrorAction Stop } catch {
+                    Write-Host "  rimozione stampante via oggetto CIM non riuscita ($($_.Exception.Message)), riprovo"
+                }
+                Start-Sleep -Milliseconds 500
+                continue
             }
-            Start-Sleep -Milliseconds 500
-        }
-        if (Get-Printer -Name $PrinterName -ErrorAction SilentlyContinue) { throw "stampante di prova '$PrinterName' ancora presente dopo la rimozione" }
-        for ($tentativo = 1; $tentativo -le 20; $tentativo++) {
+
             $porta = Get-PrinterPort -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $PortName } | Select-Object -First 1
             if (-not $porta) { break }
-            try { Remove-PrinterPort -Name $porta.Name -ErrorAction Stop } catch {
-                # La porta puo' sparire tra enumerazione e rimozione: in quel
-                # caso il giro successivo la vede assente e chiude pulito.
-                if ($tentativo -eq 20) { throw }
-                Write-Host "  rimozione porta non ancora riuscita ($($_.Exception.Message)), riprovo"
+
+            $legate = @(Get-Printer -ErrorAction SilentlyContinue | Where-Object { (Get-PmTestProperty $_ 'PortName') -eq $PortName })
+            Write-Host ("  cleanup porta tentativo {0}: Name={1} ComputerName={2} PortMonitor={3} stampanti-legate={4}" -f $tentativo, (Format-PmTestNameEncoded ([string]$porta.Name)), (Format-PmTestNameEncoded (Get-PmTestProperty $porta 'ComputerName')), (Format-PmTestNameEncoded (Get-PmTestProperty $porta 'PortMonitor')), $legate.Count)
+            foreach ($legata in $legate) {
+                Write-Host ("    porta ancora legata a stampante Name={0}" -f (Format-PmTestNameEncoded ([string]$legata.Name)))
+            }
+            if ($legate.Count -gt 0) {
+                # Una stampante diversa da quella di prova non va cancellata
+                # dal test: se resta legata, la verifica finale fallira' con
+                # il nome esatto gia' loggato qui sopra.
+                Start-Sleep -Milliseconds 500
+                continue
+            }
+
+            try {
+                Remove-PrinterPort -InputObject $porta -Confirm:$false -ErrorAction Stop
+            } catch {
+                $erroreOggetto = $_.Exception.Message
+                Write-Host "  rimozione porta via oggetto CIM non riuscita ($erroreOggetto)"
+                # Secondo percorso diagnostico: query esplicita con la chiave
+                # completa Name+ComputerName. Se l'oggetto CIM ha ComputerName
+                # vuoto (istanza locale), il nome macchina e' quello corrente.
+                $computerName = Get-PmTestProperty $porta 'ComputerName'
+                if (-not $computerName) { $computerName = $env:COMPUTERNAME }
+                try {
+                    Remove-PrinterPort -Name ([string]$porta.Name) -ComputerName $computerName -Confirm:$false -ErrorAction Stop
+                } catch {
+                    Write-Host "  rimozione porta via Name+ComputerName non riuscita ($($_.Exception.Message))"
+                    if (-not $spoolerRiavviato -and $tentativo -ge 3) {
+                        Write-Host '  nessuna stampante legata ma porta trattenuta: riavvio spooler e re-enumero'
+                        Restart-Service Spooler -Force -ErrorAction Stop
+                        $spoolerRiavviato = $true
+                        for ($attesa = 1; $attesa -le 20 -and (Get-Service Spooler).Status -ne 'Running'; $attesa++) { Start-Sleep -Milliseconds 500 }
+                        if ((Get-Service Spooler).Status -ne 'Running') { throw 'spooler non ripartito durante la pulizia della porta di prova' }
+                    }
+                }
             }
             Start-Sleep -Milliseconds 500
         }
+        $stampanteResidua = Get-Printer -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $PrinterName } | Select-Object -First 1
+        if ($stampanteResidua) { throw "stampante di prova ancora presente dopo la rimozione: $(Format-PmTestNameEncoded ([string]$stampanteResidua.Name))" }
         $portaResidua = Get-PrinterPort -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $PortName } | Select-Object -First 1
-        if ($portaResidua) { throw "porta di prova '$PortName' ancora presente dopo la rimozione" }
+        if ($portaResidua) { throw "porta di prova ancora presente dopo la rimozione: Name=$(Format-PmTestNameEncoded ([string]$portaResidua.Name)) ComputerName=$(Format-PmTestNameEncoded (Get-PmTestProperty $portaResidua 'ComputerName'))" }
+        $legateResidue = @(Get-Printer -ErrorAction SilentlyContinue | Where-Object { (Get-PmTestProperty $_ 'PortName') -eq $PortName })
+        if ($legateResidue.Count -gt 0) { throw "stampanti ancora legate alla porta di prova dopo la rimozione: $($legateResidue.Count)" }
     } catch {
         if ($BestEffort) { Write-Host "  ATTENZIONE pulizia finale incompleta: $($_.Exception.Message)"; return }
         throw

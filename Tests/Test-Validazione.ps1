@@ -110,6 +110,18 @@ try {
     Assert-Eq 'nessun accesso diretto a PrinterHostAddress' 'False' ($motore -match '\$[A-Za-z_][A-Za-z0-9_]*\.PrinterHostAddress')
     Assert-Eq 'import usa mappa porte normalizzata' 'True' ($motore -match 'Get-PmPorteEsistenti -Porte @\(Get-PrinterPort')
 
+    Write-Host 'Cleanup roundtrip porta'
+    # Regressione CI: IP_10.99.99.99 non contiene virgola/backslash, ma
+    # Remove-PrinterPort -Name senza ComputerName falliva con errore generico
+    # server/printer invalid. La pulizia deve usare l'oggetto CIM enumerato,
+    # loggare il nome codificato e verificare lo stato finale.
+    $roundtrip = Get-Content -LiteralPath (Join-Path $root 'Tests\Test-RoundTrip.ps1') -Raw
+    Assert-Eq 'cleanup rimuove porta via oggetto CIM' 'True' ($roundtrip -match 'Remove-PrinterPort -InputObject \$porta')
+    Assert-Eq 'cleanup fallback Name+ComputerName' 'True' ($roundtrip -match 'Remove-PrinterPort -Name \(\[string\]\$porta\.Name\) -ComputerName \$computerName')
+    Assert-Eq 'cleanup logga nome codificato' 'True' ($roundtrip -match 'utf8-base64' -and $roundtrip -match 'Format-PmTestNameEncoded \(\[string\]\$porta\.Name\)')
+    Assert-Eq 'cleanup riavvia spooler solo se porta trattenuta' 'True' ($roundtrip -match 'Restart-Service Spooler')
+    Assert-Eq 'cleanup verifica porta residua' 'True' ($roundtrip -match 'porta di prova ancora presente dopo la rimozione')
+
     Write-Host 'Get-PmPortaDaUsare'
     $s = Get-PmPortaDaUsare -PortaDesiderata 'IP_10.0.0.5' -IpDesiderato '10.0.0.5' -PorteEsistenti @{}
     Assert-Eq 'porta nuova: nome' 'IP_10.0.0.5' $s.Nome; Assert-Eq 'porta nuova: crea' 'True' $s.Crea
