@@ -65,6 +65,16 @@ try {
     Assert-Problemi 'predefinita assente elenco' $def
     Assert-Problemi 'manifest senza stampanti' ([pscustomobject]@{ Magic = 'VMPRN' })
 
+    Write-Host 'PrintBrm opzionale'
+    $o = Resolve-PmPrintBrmOutcome -Richiesto $false -Disponibile $false -Riuscito $false
+    Assert-Eq 'PrintBrm escluso' 'escluso' $o.Stato; Assert-Eq 'PrintBrm escluso non errore' 'False' $o.ContaErrore
+    $o = Resolve-PmPrintBrmOutcome -Richiesto $true -Disponibile $false -Riuscito $false
+    Assert-Eq 'PrintBrm assente N/D' 'non disponibile' $o.Stato; Assert-Eq 'PrintBrm assente non errore' 'False' $o.ContaErrore
+    $o = Resolve-PmPrintBrmOutcome -Richiesto $true -Disponibile $true -Riuscito $false
+    Assert-Eq 'PrintBrm fallito N/D' 'non creato' $o.Stato; Assert-Eq 'PrintBrm fallito non errore pacchetto' 'False' $o.ContaErrore
+    $o = Resolve-PmPrintBrmOutcome -Richiesto $true -Disponibile $true -Riuscito $true
+    Assert-Eq 'PrintBrm creato' 'creato' $o.Stato; Assert-Eq 'PrintBrm creato non errore' 'False' $o.ContaErrore
+
     Write-Host 'Packaging'
     $root = Split-Path -Parent $PSScriptRoot
     $build = Get-Content -LiteralPath (Join-Path $root 'Build.ps1') -Raw

@@ -18,6 +18,16 @@ $e = Export-PmPackage -Destination $out -PrinterNames @($name)
 if ($e.Stampanti -ne 1 -or $e.Errori -ne 0) { throw "esportazione: $($e.Stampanti) stampanti, $($e.Errori) errori" }
 Get-ChildItem $e.Pacchetto -Recurse | ForEach-Object { "  file: " + $_.FullName.Substring($e.Pacchetto.Length) }
 $m = Read-PmPackage -PackagePath $e.Pacchetto
+$brmFile = Join-Path $e.Pacchetto 'PrintBrm.printerExport'
+if ($e.PrintBrmStato -eq 'creato') {
+    if ($e.PrintBrm -ne 'PrintBrm.printerExport' -or [string]$m.PrintBrm -ne 'PrintBrm.printerExport' -or [string]$m.PrintBrmStato -ne 'creato' -or -not (Test-Path -LiteralPath $brmFile)) { throw 'PrintBrm dichiarato creato ma file/manifest incoerenti' }
+    'PrintBrm: creato e verificato'
+} elseif ($e.PrintBrmStato -in 'non disponibile', 'non creato') {
+    # Ambiente senza PrintBrm funzionante (Home/CI): fallback dichiarato N/D,
+    # pacchetto VM valido e nessun falso file standard.
+    if ($e.PrintBrm -or [string]$m.PrintBrm -or [string]$m.PrintBrmStato -ne $e.PrintBrmStato -or (Test-Path -LiteralPath $brmFile)) { throw 'PrintBrm N/D ma file/manifest incoerenti' }
+    "PrintBrm: N/D ($($e.PrintBrmStato)), fallback pacchetto VM"
+} else { throw "PrintBrmStato inatteso: $($e.PrintBrmStato)" }
 if ([string]$m.Stampanti[0].IndirizzoIP -ne '10.99.99.99') { throw 'IP non esportato correttamente' }
 Remove-Printer -Name $name; Remove-PrinterPort -Name $port
 if (Get-Printer -Name $name -ErrorAction SilentlyContinue) { throw 'stampante non rimossa' }

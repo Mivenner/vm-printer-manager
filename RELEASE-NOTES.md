@@ -9,6 +9,7 @@ Esporta e importa stampanti Windows con driver, porte IP, impostazioni, connessi
 - Sostituzione sicura: la stampante originale viene rimossa solo dopo che la nuova è stata creata e verificata.
 - Esiti parziali conteggiati come errori: impostazioni non salvate o non ripristinate, posizione/commento, condivisione, predefinita e file di coda non rimossi non risultano più un falso successo. Da CLI uscita `2` per completamento con errori parziali, `1` per errore fatale o annullamento, `0` solo se tutto è riuscito.
 - "Ripara spooler" da CLI chiede conferma, oppure usa `-Force`; verifica che lo spooler sia ripartito.
+- PrintBrm è un extra opzionale: se assente (Windows Home) o non riesce, l'esportazione usa il formato del pacchetto e dichiara `PrintBrmStato` N/D in log/manifest, senza conteggiarlo come errore del pacchetto né lasciare un file standard parziale.
 
 ## Download e verifica
 

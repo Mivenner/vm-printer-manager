@@ -29,7 +29,7 @@ Controlla le stampanti installate su un PC Windows 10/11 e le **esporta/importa*
 - CLI: `Avvia-CLI.cmd -Action List | Export -Path <cartella> | Import -Path <pacchetto> [-Overwrite] [-AllUsers] | Repair`. Codici di uscita: `0` tutto riuscito, `2` completata con errori parziali, `1` errore fatale o operazione annullata.
 
 ## Pacchetto `Stampanti_<PC>_<data>\`
-`printers.json` (elenco completo) - `stampanti.csv` (apribile in Excel) - `Drivers\` (pacchetti driver dal driver store) - `Settings\*.dat` (impostazioni di ogni stampante, `printui /Ss`) - `PrintBrm.printerExport` (formato standard Microsoft, solo dove PrintBrm e' presente) - `export.log` / `import_<PC>.log`.
+`printers.json` (elenco completo) - `stampanti.csv` (apribile in Excel) - `Drivers\` (pacchetti driver dal driver store) - `Settings\*.dat` (impostazioni di ogni stampante, `printui /Ss`) - `PrintBrm.printerExport` (formato standard Microsoft, extra opzionale solo dove PrintBrm e' presente e riesce; se assente o fallisce viene dichiarato N/D in log e `PrintBrmStato`, senza invalidare il pacchetto) - `export.log` / `import_<PC>.log`.
 
 ## Cosa viene ricreato
 | Tipo | Importazione |

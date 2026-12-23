@@ -100,6 +100,18 @@ function Export-PmDriver {
     return $result
 }
 
+function Resolve-PmPrintBrmOutcome {
+    # PrintBrm e' solo un extra opzionale: il pacchetto VM resta completo anche
+    # su Windows Home o se lo strumento Microsoft fallisce. Lo stato va pero'
+    # dichiarato senza fingere che il file standard sia stato creato.
+    param([bool]$Richiesto, [bool]$Disponibile, [bool]$Riuscito)
+    $stato = 'non creato'
+    if (-not $Richiesto) { $stato = 'escluso' }
+    elseif (-not $Disponibile) { $stato = 'non disponibile' }
+    elseif ($Riuscito) { $stato = 'creato' }
+    return @{ Stato = $stato; ContaErrore = $false }
+}
+
 function Export-PmPackage {
     <# Crea <Destination>\Stampanti_<PC>_<data>\ con printers.json, Drivers\, Settings\, (PrintBrm.printerExport), export.log. Ritorna oggetto riepilogo. #>
     [CmdletBinding()]
@@ -127,17 +139,29 @@ function Export-PmPackage {
         Write-PmLog -Level OK -Message ("{0} [{1}] driver '{2}' porta {3}{4}{5}{6}" -f $p.Nome, $p.Tipo, $p.Driver, $p.Porta, $(if ($p.IndirizzoIP) { ' (' + $p.IndirizzoIP + ')' } else { '' }), $(if ($p.PacchettoDriver) { ' - driver esportato' } elseif ($p.Tipo -ne 'Condivisa') { ' - driver di Windows' } else { '' }), $(if ($p.FileImpostazioni) { ' - impostazioni salvate' } else { '' }))
     }
     $brm = ''
+    $brmOutcome = Resolve-PmPrintBrmOutcome -Richiesto $IncludePrintBrm -Disponibile $false -Riuscito $false
     if ($IncludePrintBrm) {
         $exe = Join-Path $env:SystemRoot 'System32\spool\tools\PrintBrm.exe'
         if (Test-Path -LiteralPath $exe) {
             Write-PmProgress -Percent 92 -Status 'PrintBrm: creazione file .printerExport standard Microsoft...'
+            $f = Join-Path $pkg 'PrintBrm.printerExport'
             try {
-                $f = Join-Path $pkg 'PrintBrm.printerExport'
                 $proc = Start-Process $exe -ArgumentList ('-b -f "{0}" -o force' -f $f) -Wait -PassThru -WindowStyle Hidden
-                if ((Test-Path -LiteralPath $f) -and $proc.ExitCode -eq 0) { $brm = 'PrintBrm.printerExport'; Write-PmLog -Level OK -Message 'Creato anche PrintBrm.printerExport (importabile con lo strumento Microsoft "Migrazione stampanti").' }
-                else { $script:ExportErrori++; Write-PmLog -Level WARN -Message "PrintBrm ha restituito codice $($proc.ExitCode): file standard non creato (il pacchetto resta completo)." }
-            } catch { $script:ExportErrori++; Write-PmLog -Level WARN -Message "PrintBrm: $($_.Exception.Message)" }
-        } else { Write-PmLog 'PrintBrm non presente (Windows Home): uso solo il formato del pacchetto.' }
+                if ((Test-Path -LiteralPath $f) -and $proc.ExitCode -eq 0) {
+                    $brm = 'PrintBrm.printerExport'
+                    $brmOutcome = Resolve-PmPrintBrmOutcome -Richiesto $true -Disponibile $true -Riuscito $true
+                    Write-PmLog -Level OK -Message 'Creato anche PrintBrm.printerExport (importabile con lo strumento Microsoft "Migrazione stampanti").'
+                } else {
+                    Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+                    $brmOutcome = Resolve-PmPrintBrmOutcome -Richiesto $true -Disponibile $true -Riuscito $false
+                    Write-PmLog -Level WARN -Message "PrintBrm N/D: ha restituito codice $($proc.ExitCode), file standard non creato; uso solo il formato del pacchetto, che resta completo."
+                }
+            } catch {
+                Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+                $brmOutcome = Resolve-PmPrintBrmOutcome -Richiesto $true -Disponibile $true -Riuscito $false
+                Write-PmLog -Level WARN -Message "PrintBrm N/D: $($_.Exception.Message); uso solo il formato del pacchetto, che resta completo."
+            }
+        } else { Write-PmLog -Level WARN -Message 'PrintBrm N/D: non presente (Windows Home o ambiente senza strumento Microsoft); uso solo il formato del pacchetto.' }
     }
     $manifest = New-Object psobject
     $manifest | Add-Member NoteProperty Magic 'VMPRN'
@@ -147,15 +171,18 @@ function Export-PmPackage {
     $manifest | Add-Member NoteProperty Creato (Get-Date).ToString('s')
     $manifest | Add-Member NoteProperty Predefinita (Get-PmDefaultPrinter)
     $manifest | Add-Member NoteProperty PrintBrm $brm
+    $manifest | Add-Member NoteProperty PrintBrmStato $brmOutcome.Stato
     $manifest | Add-Member NoteProperty Stampanti $sel
     $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $pkg 'printers.json') -Encoding UTF8
     $sel | Select-Object Nome, Tipo, Driver, Porta, IndirizzoIP, Condivisa, Posizione, Predefinita | Export-Csv -LiteralPath (Join-Path $pkg 'stampanti.csv') -NoTypeInformation -Delimiter ';' -Encoding UTF8
     Write-PmProgress -Percent 100 -Status 'Esportazione completata'
-    Write-PmLog -Level STEP -Message ("=== COMPLETATO: {0} stampanti, {1} pacchetti driver, {2} errori. Pacchetto: {3} ===" -f $sel.Count, @(Get-ChildItem -LiteralPath $drvDir -Directory).Count, $script:ExportErrori, $pkg)
+    Write-PmLog -Level STEP -Message ("=== COMPLETATO: {0} stampanti, {1} pacchetti driver, {2} errori, PrintBrm {3}. Pacchetto: {4} ===" -f $sel.Count, @(Get-ChildItem -LiteralPath $drvDir -Directory).Count, $script:ExportErrori, $brmOutcome.Stato, $pkg)
     $out = New-Object psobject
     $out | Add-Member NoteProperty Pacchetto $pkg
     $out | Add-Member NoteProperty Stampanti $sel.Count
     $out | Add-Member NoteProperty Errori $script:ExportErrori
+    $out | Add-Member NoteProperty PrintBrm $brm
+    $out | Add-Member NoteProperty PrintBrmStato $brmOutcome.Stato
     $out | Add-Member NoteProperty Log $script:LogFile
     return $out
 }
