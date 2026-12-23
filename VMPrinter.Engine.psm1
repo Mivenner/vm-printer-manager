@@ -23,6 +23,50 @@ function Write-PmLog {
 function Write-PmProgress { param([double]$Percent, [string]$Status) if ($script:ProgCallback) { try { & $script:ProgCallback $Percent $Status } catch {} } }
 function Test-PmAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 function Get-PmValue { param($Obj, [string]$Name, $Default = $null) if ($null -ne $Obj -and $Obj.PSObject.Properties[$Name] -and $null -ne $Obj.$Name) { return $Obj.$Name }; return $Default }
+function Get-PmFirstValue {
+    # Le porte restituite da Get-PrinterPort non hanno tutte le stesse
+    # proprieta': quelle locali/USB/WSD possono non esporre affatto indirizzo,
+    # numero porta, protocollo o coda. Con StrictMode l'accesso diretto a una
+    # proprieta' assente e' un errore, quindi si legge solo cio' che esiste.
+    param($Obj, [string[]]$Names, $Default = $null)
+    foreach ($name in $Names) {
+        $value = Get-PmValue $Obj $name $null
+        if ($null -ne $value -and [string]$value -ne '') { return $value }
+    }
+    return $Default
+}
+function ConvertTo-PmProtocollo {
+    param($Protocollo)
+    $p = ([string]$Protocollo).Trim().ToUpperInvariant()
+    if ($p -in '1', 'RAW') { return 'RAW' }
+    if ($p -in '2', 'LPR') { return 'LPR' }
+    return $p
+}
+function ConvertTo-PmPortaEsistente {
+    # Normalizza un oggetto porta senza assumere la presenza delle proprieta'
+    # TCP/IP. I nomi alternativi coprono le forme RAW/LPR e Win32_TCPIPPrinterPort.
+    param($Porta)
+    $numeroRaw = Get-PmFirstValue $Porta @('PortNumber', 'NumeroPorta') 0
+    $numero = 0
+    if (-not [int]::TryParse([string]$numeroRaw, [ref]$numero)) { $numero = 0 }
+    $portaNormalizzata = New-Object psobject
+    $portaNormalizzata | Add-Member NoteProperty Nome ([string](Get-PmValue $Porta 'Name' '')).Trim()
+    $portaNormalizzata | Add-Member NoteProperty Indirizzo ([string](Get-PmFirstValue $Porta @('PrinterHostAddress', 'LprHostAddress', 'HostAddress', 'IndirizzoIP', 'Indirizzo') '')).Trim()
+    $portaNormalizzata | Add-Member NoteProperty NumeroPorta $numero
+    $portaNormalizzata | Add-Member NoteProperty Protocollo (ConvertTo-PmProtocollo (Get-PmFirstValue $Porta @('Protocol', 'Protocollo') ''))
+    $portaNormalizzata | Add-Member NoteProperty CodaLpr ([string](Get-PmFirstValue $Porta @('LprQueueName', 'Queue', 'CodaLpr') '')).Trim()
+    return $portaNormalizzata
+}
+function Get-PmPorteEsistenti {
+    param([object[]]$Porte = @())
+    $mappa = @{}
+    foreach ($porta in @($Porte)) {
+        if ($null -eq $porta) { continue }
+        $normalizzata = ConvertTo-PmPortaEsistente $porta
+        if ($normalizzata.Nome) { $mappa[$normalizzata.Nome] = $normalizzata }
+    }
+    return $mappa
+}
 function Get-PmSafeName { param([string]$Name) return (($Name -replace '[\\/:*?"<>|]', '_').Trim()) }
 
 function Get-PmDefaultPrinter {
@@ -42,11 +86,12 @@ function Get-PmPrinters {
         $ip = ''; $portNum = 0; $proto = ''; $queue = ''; $snmp = $false
         if ([string]$p.Type -ne 'Connection') {
             try {
-                $port = Get-PrinterPort -Name $portName -ErrorAction Stop
-                $ip = [string](Get-PmValue $port 'PrinterHostAddress' '')
-                $portNum = [int](Get-PmValue $port 'PortNumber' 0)
-                $proto = [string](Get-PmValue $port 'Protocol' '')
-                $queue = [string](Get-PmValue $port 'LprQueueName' '')
+                $port = Get-PrinterPort -Name $portName -ErrorAction Stop | Select-Object -First 1
+                $portaNormalizzata = ConvertTo-PmPortaEsistente $port
+                $ip = [string]$portaNormalizzata.Indirizzo
+                $portNum = [int]$portaNormalizzata.NumeroPorta
+                $proto = [string]$portaNormalizzata.Protocollo
+                $queue = [string]$portaNormalizzata.CodaLpr
                 $snmp = [bool](Get-PmValue $port 'SNMPEnabled' $false)
             } catch {}
         }
@@ -299,15 +344,83 @@ function Test-PmPackage {
     return $problemi
 }
 
+function ConvertTo-PmPortaConfronto {
+    # Accetta sia gli oggetti normalizzati sia la vecchia mappa nome -> indirizzo.
+    # Nel secondo caso numero/protocollo/coda restano sconosciuti e non vengono
+    # dati per buoni quando il pacchetto richiede una configurazione precisa.
+    param($Porta)
+    if ($Porta -is [string]) {
+        $normalizzata = New-Object psobject
+        $normalizzata | Add-Member NoteProperty Nome ''
+        $normalizzata | Add-Member NoteProperty Indirizzo ([string]$Porta).Trim()
+        $normalizzata | Add-Member NoteProperty NumeroPorta 0
+        $normalizzata | Add-Member NoteProperty Protocollo ''
+        $normalizzata | Add-Member NoteProperty CodaLpr ''
+        return $normalizzata
+    }
+    return ConvertTo-PmPortaEsistente $Porta
+}
+function Test-PmPortaCompatibile {
+    param($PortaEsistente, [Parameter(Mandatory)][string]$IpDesiderato, [int]$NumeroPortaDesiderato = 0, [string]$ProtocolloDesiderato = '', [string]$CodaLprDesiderata = '')
+    $porta = ConvertTo-PmPortaConfronto $PortaEsistente
+    if (-not $porta.Indirizzo -or $porta.Indirizzo -ine $IpDesiderato.Trim()) { return $false }
+    $protocollo = ConvertTo-PmProtocollo $ProtocolloDesiderato
+    if ($protocollo -eq 'LPR') {
+        if ($porta.Protocollo -ne 'LPR') { return $false }
+        if (-not $CodaLprDesiderata.Trim() -or $porta.CodaLpr -cne $CodaLprDesiderata.Trim()) { return $false }
+    } else {
+        # RAW e' il default del pacchetto. Una porta LPR non e' intercambiabile;
+        # protocollo assente e' accettato solo se non c'e' una coda LPR e il
+        # numero porta richiesto viene verificato qui sotto.
+        if ($porta.Protocollo -eq 'LPR' -or $porta.CodaLpr) { return $false }
+        if ($porta.Protocollo -and $porta.Protocollo -ne 'RAW') { return $false }
+    }
+    if ($NumeroPortaDesiderato -gt 0 -and $porta.NumeroPorta -ne $NumeroPortaDesiderato -and -not ($protocollo -eq 'LPR' -and $porta.NumeroPorta -le 0)) { return $false }
+    return $true
+}
+function Get-PmDescrizionePorta {
+    param($PortaEsistente)
+    $porta = ConvertTo-PmPortaConfronto $PortaEsistente
+    if (-not $porta.Indirizzo) { return 'una configurazione senza indirizzo TCP/IP verificabile' }
+    $descrizione = $porta.Indirizzo
+    if ($porta.NumeroPorta -gt 0) { $descrizione += ':' + $porta.NumeroPorta }
+    if ($porta.Protocollo) { $descrizione += ' ' + $porta.Protocollo }
+    if ($porta.CodaLpr) { $descrizione += ' coda ' + $porta.CodaLpr }
+    return $descrizione
+}
 function Get-PmPortaDaUsare {
-    # Decide quale porta usare per una stampante IP: riusa la porta esistente solo
-    # se punta allo stesso IP; altrimenti ne propone una nuova con suffisso -VM.
-    param([Parameter(Mandatory)][string]$PortaDesiderata, [Parameter(Mandatory)][string]$IpDesiderato, [hashtable]$PorteEsistenti = @{})
+    # Decide quale porta usare per una stampante IP: riusa una porta esistente
+    # solo se indirizzo, numero porta, protocollo ed eventuale coda LPR sono
+    # compatibili. In caso contrario propone il primo nome -VM libero.
+    param(
+        [Parameter(Mandatory)][string]$PortaDesiderata,
+        [Parameter(Mandatory)][string]$IpDesiderato,
+        [hashtable]$PorteEsistenti = @{},
+        [int]$NumeroPortaDesiderato = 0,
+        [string]$ProtocolloDesiderato = '',
+        [string]$CodaLprDesiderata = ''
+    )
     if (-not $PorteEsistenti.ContainsKey($PortaDesiderata)) { return @{ Nome = $PortaDesiderata; Crea = $true; Avviso = '' } }
-    if ([string]$PorteEsistenti[$PortaDesiderata] -eq $IpDesiderato) { return @{ Nome = $PortaDesiderata; Crea = $false; Avviso = '' } }
-    $nuova = $PortaDesiderata + '-VM'
-    if ($PorteEsistenti.ContainsKey($nuova) -and [string]$PorteEsistenti[$nuova] -eq $IpDesiderato) { return @{ Nome = $nuova; Crea = $false; Avviso = "porta $PortaDesiderata gia' presente ma punta a $($PorteEsistenti[$PortaDesiderata]): riusata $nuova" } }
-    return @{ Nome = $nuova; Crea = $true; Avviso = "porta $PortaDesiderata gia' presente ma punta a $($PorteEsistenti[$PortaDesiderata]) invece di ${IpDesiderato}: creata $nuova" }
+    $compatibile = @{
+        IpDesiderato = $IpDesiderato
+        NumeroPortaDesiderato = $NumeroPortaDesiderato
+        ProtocolloDesiderato = $ProtocolloDesiderato
+        CodaLprDesiderata = $CodaLprDesiderata
+    }
+    if (Test-PmPortaCompatibile -PortaEsistente $PorteEsistenti[$PortaDesiderata] @compatibile) {
+        return @{ Nome = $PortaDesiderata; Crea = $false; Avviso = '' }
+    }
+    $descrizioneEsistente = Get-PmDescrizionePorta $PorteEsistenti[$PortaDesiderata]
+    $candidata = $PortaDesiderata + '-VM'
+    $suffisso = 2
+    while ($PorteEsistenti.ContainsKey($candidata)) {
+        if (Test-PmPortaCompatibile -PortaEsistente $PorteEsistenti[$candidata] @compatibile) {
+            return @{ Nome = $candidata; Crea = $false; Avviso = "porta $PortaDesiderata gia' presente ma punta a ${descrizioneEsistente}: riusata $candidata" }
+        }
+        $candidata = $PortaDesiderata + '-VM' + $suffisso
+        $suffisso++
+    }
+    return @{ Nome = $candidata; Crea = $true; Avviso = "porta $PortaDesiderata gia' presente ma punta a $descrizioneEsistente invece della configurazione richiesta per ${IpDesiderato}: creata $candidata" }
 }
 
 function Import-PmPackage {
@@ -356,14 +469,22 @@ function Import-PmPackage {
             # 2. porta
             $portName = [string]$p.Porta; $tipo = [string]$p.Tipo
             if ($tipo -eq 'IP') {
-                $ip = [string]$p.IndirizzoIP; $num = [int](Get-PmValue $p 'NumeroPorta' 9100); if ($num -le 0) { $num = 9100 }
-                $esistenti = @{}
-                foreach ($pp in @(Get-PrinterPort -ErrorAction SilentlyContinue)) { $esistenti[[string]$pp.Name] = [string]$pp.PrinterHostAddress }
-                $scelta = Get-PmPortaDaUsare -PortaDesiderata $portName -IpDesiderato $ip -PorteEsistenti $esistenti
+                $ip = [string]$p.IndirizzoIP
+                $protocollo = ConvertTo-PmProtocollo (Get-PmValue $p 'Protocollo' '')
+                $codaLpr = [string](Get-PmValue $p 'CodaLpr' '')
+                $num = [int](Get-PmValue $p 'NumeroPorta' 0)
+                if ($num -le 0) { $num = if ($protocollo -eq 'LPR') { 515 } else { 9100 } }
+                # Get-PrinterPort elenca anche porte locali/USB/WSD: non tutte
+                # espongono PrinterHostAddress e con StrictMode leggerla
+                # direttamente interrompe l'import. La mappa normalizzata
+                # tratta le proprieta' assenti come configurazione non
+                # verificabile, senza riusare una porta incompatibile.
+                $esistenti = Get-PmPorteEsistenti -Porte @(Get-PrinterPort -ErrorAction SilentlyContinue)
+                $scelta = Get-PmPortaDaUsare -PortaDesiderata $portName -IpDesiderato $ip -PorteEsistenti $esistenti -NumeroPortaDesiderato $num -ProtocolloDesiderato $protocollo -CodaLprDesiderata $codaLpr
                 if ($scelta.Avviso) { Write-PmLog -Level WARN -Message ("{0}: {1}." -f $name, $scelta.Avviso) }
                 $portName = [string]$scelta.Nome
                 if ($scelta.Crea) {
-                    if ([string](Get-PmValue $p 'Protocollo' '') -match 'LPR|2' -and [string](Get-PmValue $p 'CodaLpr' '')) { Add-PrinterPort -Name $portName -LprHostAddress $ip -LprQueueName ([string]$p.CodaLpr) -ErrorAction Stop }
+                    if ($protocollo -eq 'LPR' -and $codaLpr) { Add-PrinterPort -Name $portName -LprHostAddress $ip -LprQueueName $codaLpr -ErrorAction Stop }
                     else { Add-PrinterPort -Name $portName -PrinterHostAddress $ip -PortNumber $num -ErrorAction Stop }
                 }
             } elseif ($tipo -eq 'USB' -or $tipo -eq 'WSD') {

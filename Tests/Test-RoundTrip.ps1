@@ -35,7 +35,8 @@ $i = Import-PmPackage -PackagePath $e.Pacchetto
 if ($i.Importate -ne 1 -or $i.Errori -ne 0) { throw "importazione: $($i.Importate) ok, $($i.Errori) errori" }
 $p = Get-Printer -Name $name
 if ($p.PortName -ne $port -or $p.DriverName -ne $drv -or $p.Location -ne 'Ufficio test') { throw 'stampante ricreata con dati diversi' }
-if ((Get-PrinterPort -Name $port).PrinterHostAddress -ne '10.99.99.99') { throw 'porta ricreata con IP diverso' }
+$portaRicreata = ConvertTo-PmPortaEsistente (Get-PrinterPort -Name $port | Select-Object -First 1)
+if ($portaRicreata.Indirizzo -ne '10.99.99.99' -or $portaRicreata.NumeroPorta -ne 9100) { throw "porta ricreata con configurazione diversa: $($portaRicreata.Indirizzo):$($portaRicreata.NumeroPorta)" }
 $i2 = Import-PmPackage -PackagePath $e.Pacchetto
 if ($i2.Saltate -ne 1 -or $i2.Errori -ne 0) { throw "seconda importazione: $($i2.Saltate) saltate, $($i2.Errori) errori" }
 Remove-Printer -Name $name; Remove-PrinterPort -Name $port

@@ -5,7 +5,7 @@ Esporta e importa stampanti Windows con driver, porte IP, impostazioni, connessi
 ## Correzioni e sicurezza
 
 - Validazione completa del pacchetto prima di qualsiasi installazione: campi obbligatori e coerenti col tipo di stampante, nome e duplicati, indirizzo IP/host, numero porta, protocollo RAW/LPR e coda, nome UNC per le condivise, percorsi contenuti nel pacchetto, driver `.inf` e impostazioni `.dat` presenti.
-- Riuso di una porta IP solo se punta allo stesso indirizzo; in caso contrario viene creata una porta `-VM` con avviso.
+- Riuso di una porta IP solo se indirizzo, numero porta, protocollo ed eventuale coda LPR corrispondono; in caso contrario viene creata una porta `-VM` libera con avviso. Le porte locali/USB/WSD senza proprietà TCP/IP non interrompono più l'importazione.
 - Sostituzione sicura: la stampante originale viene rimossa solo dopo che la nuova è stata creata e verificata.
 - Esiti parziali conteggiati come errori: impostazioni non salvate o non ripristinate, posizione/commento, condivisione, predefinita e file di coda non rimossi non risultano più un falso successo. Da CLI uscita `2` per completamento con errori parziali, `1` per errore fatale o annullamento, `0` solo se tutto è riuscito.
 - "Ripara spooler" da CLI chiede conferma, oppure usa `-Force`; verifica che lo spooler sia ripartito.

@@ -87,6 +87,29 @@ try {
     Assert-Eq 'installer include LICENSE' 'True' ($installer -match 'LicenseFile=.*LICENSE' -and $installer -match 'Source:.*LICENSE')
     Assert-Eq 'release tag include cmd e SHA256' 'True' ($workflow -match 'VMPrinterManager_Portable\.cmd\.sha256' -and $workflow -match 'VMPrinterManager_Setup_\*\.exe\.sha256')
 
+    Write-Host 'Oggetti porta senza proprieta TCP/IP'
+    # Regressione CI PS5.1: Get-PrinterPort elenca anche porte locali/USB/WSD
+    # che possono non avere PrinterHostAddress. Il motore usa StrictMode,
+    # quindi la normalizzazione non deve accedere direttamente alla proprieta'.
+    $porteMiste = @(
+        [pscustomobject]@{ Name = 'PORTPROMPT:'; Description = 'Porta locale'; PortMonitor = 'Local Port' },
+        [pscustomobject]@{ Name = 'USB001'; Description = 'Porta USB'; PortMonitor = 'USB Monitor' },
+        [pscustomobject]@{ Name = 'WSD-test'; Description = 'Porta WSD'; PortMonitor = 'WSD Port Monitor' },
+        [pscustomobject]@{ Name = 'IP_10.0.0.5'; PrinterHostAddress = '10.0.0.5'; PortNumber = 9100; Protocol = 'RAW' },
+        [pscustomobject]@{ Name = 'LPR_10.0.0.6'; LprHostAddress = '10.0.0.6'; Protocol = 2; Queue = 'lp' },
+        [pscustomobject]@{ Name = 'IP_10.0.0.7'; HostAddress = '10.0.0.7'; PortNumber = 9101; Protocol = 1 }
+    )
+    $mappaPorte = Get-PmPorteEsistenti -Porte $porteMiste
+    Assert-Eq 'porta locale senza indirizzo' '' $mappaPorte['PORTPROMPT:'].Indirizzo
+    Assert-Eq 'porta USB senza numero' '0' $mappaPorte['USB001'].NumeroPorta
+    Assert-Eq 'porta WSD senza protocollo' '' $mappaPorte['WSD-test'].Protocollo
+    Assert-Eq 'porta RAW normalizzata' '10.0.0.5:9100:RAW' ('{0}:{1}:{2}' -f $mappaPorte['IP_10.0.0.5'].Indirizzo, $mappaPorte['IP_10.0.0.5'].NumeroPorta, $mappaPorte['IP_10.0.0.5'].Protocollo)
+    Assert-Eq 'porta LPR alias normalizzata' '10.0.0.6:LPR:lp' ('{0}:{1}:{2}' -f $mappaPorte['LPR_10.0.0.6'].Indirizzo, $mappaPorte['LPR_10.0.0.6'].Protocollo, $mappaPorte['LPR_10.0.0.6'].CodaLpr)
+    Assert-Eq 'porta HostAddress normalizzata' '10.0.0.7:9101:RAW' ('{0}:{1}:{2}' -f $mappaPorte['IP_10.0.0.7'].Indirizzo, $mappaPorte['IP_10.0.0.7'].NumeroPorta, $mappaPorte['IP_10.0.0.7'].Protocollo)
+    $motore = Get-Content -LiteralPath (Join-Path $root 'VMPrinter.Engine.psm1') -Raw
+    Assert-Eq 'nessun accesso diretto a PrinterHostAddress' 'False' ($motore -match '\$[A-Za-z_][A-Za-z0-9_]*\.PrinterHostAddress')
+    Assert-Eq 'import usa mappa porte normalizzata' 'True' ($motore -match 'Get-PmPorteEsistenti -Porte @\(Get-PrinterPort')
+
     Write-Host 'Get-PmPortaDaUsare'
     $s = Get-PmPortaDaUsare -PortaDesiderata 'IP_10.0.0.5' -IpDesiderato '10.0.0.5' -PorteEsistenti @{}
     Assert-Eq 'porta nuova: nome' 'IP_10.0.0.5' $s.Nome; Assert-Eq 'porta nuova: crea' 'True' $s.Crea
@@ -97,6 +120,22 @@ try {
     if ($s.Avviso) { Assert-Eq 'IP diverso: avviso presente' 'True' 'True' } else { Assert-Eq 'IP diverso: avviso presente' 'True' 'False' }
     $s = Get-PmPortaDaUsare -PortaDesiderata 'IP_10.0.0.5' -IpDesiderato '10.0.0.5' -PorteEsistenti @{ 'IP_10.0.0.5' = '10.0.0.9'; 'IP_10.0.0.5-VM' = '10.0.0.5' }
     Assert-Eq 'porta -VM gia corretta: riusa' 'False' $s.Crea; Assert-Eq 'porta -VM gia corretta: nome' 'IP_10.0.0.5-VM' $s.Nome
+    $s = Get-PmPortaDaUsare -PortaDesiderata 'IP_10.0.0.5' -IpDesiderato '10.0.0.5' -PorteEsistenti $mappaPorte -NumeroPortaDesiderato 9100 -ProtocolloDesiderato 'RAW'
+    Assert-Eq 'mappa mista RAW corretta: riusa' 'False' $s.Crea; Assert-Eq 'mappa mista RAW corretta: nome' 'IP_10.0.0.5' $s.Nome
+    $s = Get-PmPortaDaUsare -PortaDesiderata 'IP_10.0.0.5' -IpDesiderato '10.0.0.5' -PorteEsistenti $mappaPorte -NumeroPortaDesiderato 9101 -ProtocolloDesiderato 'RAW'
+    Assert-Eq 'stesso IP numero porta diverso: crea -VM' 'True' $s.Crea; Assert-Eq 'stesso IP numero porta diverso: nome' 'IP_10.0.0.5-VM' $s.Nome
+    $s = Get-PmPortaDaUsare -PortaDesiderata 'LPR_10.0.0.6' -IpDesiderato '10.0.0.6' -PorteEsistenti $mappaPorte -NumeroPortaDesiderato 515 -ProtocolloDesiderato 'LPR' -CodaLprDesiderata 'lp'
+    Assert-Eq 'LPR corretta: riusa' 'False' $s.Crea; Assert-Eq 'LPR corretta: nome' 'LPR_10.0.0.6' $s.Nome
+    $s = Get-PmPortaDaUsare -PortaDesiderata 'LPR_10.0.0.6' -IpDesiderato '10.0.0.6' -PorteEsistenti $mappaPorte -NumeroPortaDesiderato 515 -ProtocolloDesiderato 'LPR' -CodaLprDesiderata 'altra'
+    Assert-Eq 'LPR coda diversa: crea -VM' 'True' $s.Crea; Assert-Eq 'LPR coda diversa: nome' 'LPR_10.0.0.6-VM' $s.Nome
+    $s = Get-PmPortaDaUsare -PortaDesiderata 'PORTPROMPT:' -IpDesiderato '10.0.0.5' -PorteEsistenti $mappaPorte -NumeroPortaDesiderato 9100 -ProtocolloDesiderato 'RAW'
+    Assert-Eq 'nome occupato da porta locale: crea -VM' 'True' $s.Crea; Assert-Eq 'nome occupato da porta locale: nome' 'PORTPROMPT:-VM' $s.Nome
+    $porteOccupate = Get-PmPorteEsistenti -Porte @(
+        [pscustomobject]@{ Name = 'IP_10.0.0.5'; PrinterHostAddress = '10.0.0.9'; PortNumber = 9100; Protocol = 'RAW' },
+        [pscustomobject]@{ Name = 'IP_10.0.0.5-VM'; PrinterHostAddress = '10.0.0.5'; PortNumber = 9101; Protocol = 'RAW' }
+    )
+    $s = Get-PmPortaDaUsare -PortaDesiderata 'IP_10.0.0.5' -IpDesiderato '10.0.0.5' -PorteEsistenti $porteOccupate -NumeroPortaDesiderato 9100 -ProtocolloDesiderato 'RAW'
+    Assert-Eq 'anche -VM incompatibile: crea -VM2' 'True' $s.Crea; Assert-Eq 'anche -VM incompatibile: nome' 'IP_10.0.0.5-VM2' $s.Nome
 }
 finally { Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue }
 
